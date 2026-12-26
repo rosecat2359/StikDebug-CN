@@ -18,6 +18,13 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
     inputs:
+      runner:
+        description: "Build environment"
+        type: choice
+        options:
+          - macos-26
+          - xcode-27
+        default: macos-26
       configuration:
         description: "Build configuration"
         type: choice
@@ -36,7 +43,7 @@ concurrency:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
 
     steps:
@@ -46,7 +53,7 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '27.1'
+          xcode-version: ${{ inputs.runner == 'xcode-27' && '27.1' || '26.6' }}
 
       - name: Show toolchain
         run: |
@@ -54,9 +61,24 @@ jobs:
           xcode-select -p
           sw_vers
 
+      - name: Prepare project
+        run: |
+          set -euo pipefail
+          if xcodebuild -version | grep -q '^Xcode 26[.]'; then
+            brew install xcodegen
+            python3 .github/scripts/ipa_project.py > ipa-project.json
+            xcodegen generate --spec ipa-project.json
+            swiftpm=project.xcworkspace/xcshareddata/swiftpm
+            mkdir -p "StikDebugCI.xcodeproj/$swiftpm"
+            cp "StikDebug.xcodeproj/$swiftpm/Package.resolved" "StikDebugCI.xcodeproj/$swiftpm/"
+            echo 'PROJECT=StikDebugCI.xcodeproj' >> "$GITHUB_ENV"
+          else
+            echo 'PROJECT=StikDebug.xcodeproj' >> "$GITHUB_ENV"
+          fi
+
       - name: Resolve Swift packages
         run: |
-          xcodebuild -project StikDebug.xcodeproj \
+          xcodebuild -project "$PROJECT" \
             -scheme StikDebug \
             -resolvePackageDependencies
 
@@ -67,7 +89,7 @@ jobs:
           set -o pipefail
           mkdir -p build
           xcodebuild clean archive \
-            -project StikDebug.xcodeproj \
+            -project "$PROJECT" \
             -scheme StikDebug \
             -configuration "$CONFIGURATION" \
             -archivePath build/StikDebug.xcarchive \
@@ -77,7 +99,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            2>&1 | tee build/xcodebuild.log | tail -n 200
+            2>&1 | tee build/xcodebuild.log | awk '/error:|warning:|ARCHIVE (SUCCEEDED|FAILED)/ { print }'
 
       - name: Package IPA
         run: |
