@@ -2,7 +2,7 @@ name: Build Debug IPA
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "**" ]
     tags: [ "[0-9]*" ]
   pull_request:
     branches: [ "main" ]
@@ -17,7 +17,7 @@ jobs:
     # Upstream release pipeline. Forks use build-ipa.yml instead, but can still
     # run this workflow manually from the Actions tab.
     if: github.repository == 'StikDebug/StikDebug' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: xcode-27
     outputs:
       version: ${{ steps.version.outputs.version }}
     env:
@@ -30,7 +30,7 @@ jobs:
       - name: 2. Configure Xcode Environment
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26.6'
+          xcode-version: '27.1'
 
       - name: 3. Compile Project Archive
         run: |
@@ -95,7 +95,7 @@ jobs:
           tag_name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
           files: StikDebug-${{ steps.version.outputs.version }}.ipa
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
 
   update-source:
@@ -122,4 +122,6 @@ jobs:
           python-version: '3.x'
 
       - name: Update StikDebug source
-        run: .github/scripts/update_source.sh Website '${{ needs.build.outputs.version }}'
+        run: |
+          chmod +x .github/scripts/update_source.sh
+          .github/scripts/update_source.sh Website '${{ needs.build.outputs.version }}'

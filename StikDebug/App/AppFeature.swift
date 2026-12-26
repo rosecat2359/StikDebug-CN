@@ -13,6 +13,7 @@ enum AppFeature: String, CaseIterable, Identifiable {
     case deviceInfo = "deviceinfo"
     case profiles
     case processes
+    case launchApps = "launchapps"
     case location
     case settings
 
@@ -20,56 +21,60 @@ enum AppFeature: String, CaseIterable, Identifiable {
         rawValue
     }
 
-    var title: String {
+    var title: LocalizedStringKey {
         switch self {
         case .home:
-            return "Apps".localized
+            return "JIT"
         case .scripts:
-            return "Scripts".localized
+            return "Scripts"
         case .tools:
-            return "Tools".localized
+            return "Tools"
         case .console:
-            return "Console".localized
+            return "Console"
         case .deviceInfo:
-            return "Device Info".localized
+            return "Device Info"
         case .profiles:
-            return "App Expiry".localized
+            return "App Expiry"
+        case .launchApps:
+            return "Launch Apps"
         case .processes:
-            return "Processes".localized
+            return "Processes"
         case .location:
-            return "Location".localized
+            return "Location"
         case .settings:
-            return "Settings".localized
+            return "Settings"
         }
     }
 
-    var detail: String {
+    var detail: LocalizedStringKey {
         switch self {
         case .home:
-            return "Manage installed apps".localized
+            return "Enable JIT for installed apps"
         case .scripts:
-            return "Manage and run JS scripts".localized
+            return "Manage and run JS scripts"
         case .tools:
-            return "Access additional tools".localized
+            return "Access additional tools"
         case .console:
-            return "Live device logs".localized
+            return "Live device logs"
         case .deviceInfo:
-            return "View detailed device metadata".localized
+            return "View detailed device metadata"
         case .profiles:
-            return "Check app expiration dates".localized
+            return "Check app expiration dates"
+        case .launchApps:
+            return "Launch installed apps without enabling JIT"
         case .processes:
-            return "Inspect running apps".localized
+            return "Inspect running apps"
         case .location:
-            return "Simulate GPS location".localized
+            return "Simulate GPS location"
         case .settings:
-            return "Configure StikDebug".localized
+            return "Configure StikDebug"
         }
     }
 
-    var toolTitle: String {
+    var toolTitle: LocalizedStringKey {
         switch self {
         case .location:
-            return "Location Simulation".localized
+            return "Location Simulation"
         default:
             return title
         }
@@ -78,7 +83,7 @@ enum AppFeature: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .home:
-            return "square.grid.2x2"
+            return "bolt.fill"
         case .scripts:
             return "scroll"
         case .tools:
@@ -89,6 +94,8 @@ enum AppFeature: String, CaseIterable, Identifiable {
             return "iphone.and.arrow.forward"
         case .profiles:
             return "calendar.badge.clock"
+        case .launchApps:
+            return "square.grid.2x2"
         case .processes:
             return "rectangle.stack.person.crop"
         case .location:
@@ -113,6 +120,8 @@ enum AppFeature: String, CaseIterable, Identifiable {
             DeviceInfoView()
         case .profiles:
             ProfileView()
+        case .launchApps:
+            InstalledAppsListView(onSelectApp: { _, _ in }, showDoneButton: false, mode: .launch)
         case .processes:
             ProcessInspectorView()
         case .location:
@@ -125,5 +134,5 @@ enum AppFeature: String, CaseIterable, Identifiable {
 
 extension AppFeature {
     static let mainTabs: [AppFeature] = [.home, .tools, .settings]
-    static let toolList: [AppFeature] = [.scripts, .console, .deviceInfo, .profiles, .processes, .location]
+    static let toolList: [AppFeature] = [.launchApps, .scripts, .console, .deviceInfo, .profiles, .processes, .location]
 }

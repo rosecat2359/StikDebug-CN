@@ -20,6 +20,7 @@ struct HomeView: View {
     @State private var pendingLiveContainerApp: JITWarningApp?
     @State private var pendingStikDebugApp: JITWarningApp?
     @State private var scriptRunModel: RunJSViewModel?
+    @State private var isShowingPIDJIT = false
 
     private struct DebugFeedback: Identifiable {
         let id = UUID()
@@ -42,7 +43,9 @@ struct HomeView: View {
             } else {
                 enableJITForSelectedApp(bundleID: selectedBundle, name: selectedName)
             }
-        }, showDoneButton: false, onImportPairingFile: { isShowingPairingFilePicker = true })
+        }, onEnableByPID: {
+            isShowingPIDJIT = true
+        }, showDoneButton: false)
         .overlay(alignment: .bottom) {
             if let debugFeedback {
                 debugFeedbackView(debugFeedback)
@@ -56,7 +59,7 @@ struct HomeView: View {
             handleExternalURL(url)
         }
         .confirmationDialog(
-            pendingExternalURLAction?.title ?? "External Request".localized,
+            pendingExternalURLAction?.title ?? "External Request",
             isPresented: Binding(
                 get: { pendingExternalURLAction != nil },
                 set: { isPresented in
@@ -127,6 +130,11 @@ struct HomeView: View {
             allowedContentTypes: PairingFileStore.supportedContentTypes,
             onCompletion: importPairingFile
         )
+        .sheet(isPresented: $isShowingPIDJIT) {
+            PIDJITConfigurationView { pid, scriptURL in
+                enableJITByPID(pid, scriptURL: scriptURL)
+            }
+        }
         .sheet(item: $scriptRunModel) { model in
             NavigationStack {
                 RunJSView(model: model)
@@ -146,6 +154,30 @@ struct HomeView: View {
         startJITInBackground(bundleID: selectedBundle, displayName: name)
     }
 
+    private func enableJITByPID(_ pid: Int, scriptURL: URL?) {
+        var scriptData: Data?
+        if let scriptURL {
+            do {
+                scriptData = try Data(contentsOf: scriptURL)
+            } catch {
+                showAlert(
+                    title: "Unable to Read Script".localized,
+                    message: error.localizedDescription,
+                    showOk: true
+                )
+                return
+            }
+        }
+
+        isShowingPIDJIT = false
+        Haptics.medium()
+        startJITInBackground(
+            pid: pid,
+            scriptData: scriptData,
+            scriptName: scriptURL?.lastPathComponent
+        )
+    }
+
     private func handleAppear() {
         startTunnelInBackground()
         hasAppeared = true
@@ -155,8 +187,7 @@ struct HomeView: View {
                 bundleID: config.bundleID,
                 pid: config.pid,
                 scriptData: config.scriptData,
-                scriptName: config.scriptName,
-                triggeredByURLScheme: true
+                scriptName: config.scriptName
             )
             pendingJITEnableConfiguration = nil
         }
@@ -242,8 +273,12 @@ struct HomeView: View {
                 performExternalURLAction(action)
             }
         case "kill-process":
-            if let pidStr = queryValue(["pid"], in: components), let pid = Int(pidStr) {
-                pendingExternalURLAction = .killProcess(pid)
+            if let pidStr = queryValue(["pid"], in: components) {
+                if let pid = Int32(pidStr), pid > 0 {
+                    pendingExternalURLAction = .killProcess(.pid(pid))
+                }
+            } else if let name = queryValue(["name", "process-name", "processName", "process_name"], in: components) {
+                pendingExternalURLAction = .killProcess(.name(name))
             }
         case "launch-app":
             if let bundleId = queryValue(["bundle-id", "bundleID", "bundle_id", "bundleId"], in: components) {
@@ -262,25 +297,30 @@ struct HomeView: View {
                     bundleID: config.bundleID,
                     pid: config.pid,
                     scriptData: config.scriptData,
-                    scriptName: config.scriptName,
-                    triggeredByURLScheme: true
+                    scriptName: config.scriptName
                 )
             } else {
                 pendingJITEnableConfiguration = config
             }
-        case .killProcess(let pid):
+        case .killProcess(let target):
             markTunnelDisconnected()
             startTunnelInBackground(showErrorUI: false)
             DispatchQueue.global(qos: .userInitiated).async {
                 sleep(1)
                 do {
-                    try JITEnableContext.shared.killProcess(withPID: Int32(pid))
+                    switch target {
+                    case .pid(let pid):
+                        try JITEnableContext.shared.killProcess(withPID: pid)
+                    case .name(let name):
+                        try JITEnableContext.shared.killProcess(withName: name)
+                    }
                     DispatchQueue.main.async {
-                        LogManager.shared.addInfoLog("Killed process \(pid) via URL scheme")
+                        LogManager.shared.addInfoLog("Killed process \(target.description) via URL scheme")
                     }
                 } catch {
                     DispatchQueue.main.async {
-                        LogManager.shared.addErrorLog("Failed to kill process \(pid): \(error.localizedDescription)")
+                        LogManager.shared.addErrorLog("Failed to kill process \(target.description): \(error.localizedDescription)")
+                        showAlert(title: "Failed to Kill Process".localized, message: error.localizedDescription, showOk: true)
                     }
                 }
             }
@@ -313,30 +353,7 @@ struct HomeView: View {
         .accessibilityLabel(feedback.message)
     }
 
-    private func getJsCallback(_ script: Data, name: String? = nil, resumeBundleID: String? = nil) -> DebugAppCallback {
-        return { pid, debugProxyHandle, remoteServerHandle, semaphore in
-            let model = RunJSViewModel(pid: Int(pid),
-                                       debugProxy: debugProxyHandle,
-                                       remoteServer: remoteServerHandle,
-                                       semaphore: semaphore,
-                                       resumeBundleID: resumeBundleID)
-
-            DispatchQueue.main.async {
-                scriptRunModel = model
-            }
-
-            do {
-                try model.runScript(data: script, name: name)
-            } catch {
-                semaphore.signal()
-                DispatchQueue.main.async {
-                    showAlert(title: "Error Occurred While Executing Script.".localized, message: error.localizedDescription, showOk: true)
-                }
-            }
-        }
-    }
-
-    private func startJITInBackground(bundleID: String? = nil, pid: Int? = nil, scriptData: Data? = nil, scriptName: String? = nil, triggeredByURLScheme: Bool = false, displayName: String? = nil) {
+    private func startJITInBackground(bundleID: String? = nil, pid: Int? = nil, scriptData: Data? = nil, scriptName: String? = nil, displayName: String? = nil) {
         let targetName = displayName ?? bundleID ?? pid.map { String(format: "process %d".localized, $0) } ?? "app".localized
         let startingMessage = String(format: "Starting JIT for %@".localized, targetName)
         LogManager.shared.addInfoLog("Starting Debug for \(bundleID ?? String(pid ?? 0))")
@@ -345,110 +362,38 @@ struct HomeView: View {
         }
         AccessibilityAnnouncer.announce(startingMessage)
 
-        if triggeredByURLScheme {
-            markTunnelDisconnected()
-            startTunnelInBackground(showErrorUI: false)
-        }
-
-        DispatchQueue.global(qos: .background).async {
-            let keepAliveLease = DebugKeepAliveLease()
-            defer { keepAliveLease.invalidate() }
-
-            if triggeredByURLScheme, !waitForJITPrerequisites() {
-                DispatchQueue.main.async {
-                    withAnimation {
-                        debugFeedback = nil
-                    }
-                    showAlert(
-                        title: "Failed to Enable JIT".localized,
-                        message: "The device connection or Developer Disk Image wasn't ready in time. Open StikDebug directly, wait for it to finish connecting, then try again.".localized,
-                        showOk: true
-                    )
-                }
-                return
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = JITExecution.run(bundleID: bundleID, pid: pid, scriptData: scriptData, scriptName: scriptName) {
+                scriptRunModel = $0
             }
 
-            let finishProcessing: (Bool, String?) -> Void = { success, detail in
-                DispatchQueue.main.async {
-                    let message = success
-                        ? String(format: "JIT request completed for %@".localized, targetName)
-                        : String(format: "JIT failed for %@".localized, targetName)
-                    let feedback = DebugFeedback(message: message, isError: !success, isWorking: false)
-                    withAnimation {
-                        debugFeedback = feedback
-                    }
-                    AccessibilityAnnouncer.announce(message)
+            Task { @MainActor in
+                let message = "\(result.work.title) · \(targetName)"
+                let feedback = DebugFeedback(message: message, isError: result.work.hasFailed, isWorking: false)
+                withAnimation {
+                    debugFeedback = feedback
+                }
+                AccessibilityAnnouncer.announce(message)
 
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                        if debugFeedback?.id == feedback.id {
-                            withAnimation {
-                                debugFeedback = nil
-                            }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    if debugFeedback?.id == feedback.id {
+                        withAnimation {
+                            debugFeedback = nil
                         }
                     }
+                }
 
-                    if !success {
-                        let failureMessage = detail ?? "StikDebug could not launch or attach to the selected app. Check that the VPN is enabled, the pairing file is current, and the app is still installed.".localized
-                        showAlert(title: "Failed to Enable JIT".localized, message: failureMessage, showOk: true)
-                    }
+                if result.work.hasFailed {
+                    let detail = result.error?.localizedDescription ?? "Open the script log for details.".localized
+                    showAlert(title: result.work.title, message: detail, showOk: true)
+                }
+
+                if doAutoQuitAfterEnablingJIT, result.work == .jitComplete || result.work == .scriptFinished {
+                    await result.activityEnd?.value
+                    exit(0)
                 }
             }
-
-            var scriptData = scriptData
-            var scriptName = scriptName
-            if scriptData == nil,
-               let bundleID,
-               let preferred = ScriptStore.preferredScript(for: bundleID) {
-                scriptName = preferred.name
-                scriptData = preferred.data
-            }
-
-            let resumeBundleID = pid == nil ? nil : bundleID
-
-            var callback: DebugAppCallback? = nil
-            if ProcessInfo.processInfo.hasTXM, let sd = scriptData {
-                callback = getJsCallback(sd, name: scriptName ?? bundleID ?? "Script", resumeBundleID: resumeBundleID)
-            }
-
-            var lastDebugMessage: String?
-            let logger: LogFunc = { message in
-                if let message {
-                    lastDebugMessage = message
-                    LogManager.shared.addInfoLog(message)
-                }
-            }
-            var success: Bool
-            if let pid {
-                success = JITEnableContext.shared.debugApp(withPID: Int32(pid), logger: logger, jsCallback: callback)
-            } else if let bundleID {
-                success = JITEnableContext.shared.debugApp(withBundleID: bundleID, logger: logger, jsCallback: callback)
-            } else {
-                lastDebugMessage = "Either bundle ID or PID should be specified.".localized
-                success = false
-            }
-
-            if success {
-                DispatchQueue.main.async {
-                    LogManager.shared.addInfoLog("Debug process completed for \(bundleID ?? String(pid ?? 0))")
-
-                    if doAutoQuitAfterEnablingJIT {
-                        exit(0)
-                    }
-                }
-            }
-            finishProcessing(success, success ? nil : lastDebugMessage)
         }
-    }
-
-    private func waitForJITPrerequisites(timeout: TimeInterval = 20) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if TunnelManager.shared.isConnected && MountingProgress.shared.coolisMounted {
-                return true
-            }
-            usleep(250_000)
-        }
-        return TunnelManager.shared.isConnected && MountingProgress.shared.coolisMounted
     }
 
     private func base64URLToBase64(_ base64url: String) -> String {
@@ -456,6 +401,251 @@ struct HomeView: View {
         let pad = 4 - (base64.count % 4)
         if pad < 4 { base64 += String(repeating: "=", count: pad) }
         return base64
+    }
+}
+
+private struct PIDJITConfigurationView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let onEnable: (Int, URL?) -> Void
+
+    @State private var pidText = ""
+    @State private var scriptSelection: (url: URL, suggestedPID: Int?)?
+    @State private var isShowingScriptPicker = false
+
+    private var pid: Int? {
+        guard let value = Int(pidText), value > 0, value <= Int(Int32.max) else {
+            return nil
+        }
+        return value
+    }
+
+    private var selectedScriptURL: URL? {
+        guard let scriptSelection,
+              scriptSelection.suggestedPID == nil || scriptSelection.suggestedPID == pid else { return nil }
+        return scriptSelection.url
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Process") {
+                    TextField("PID", text: $pidText)
+                        .keyboardType(.numberPad)
+                    Text("Enter the process identifier of a currently running app.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    NavigationLink("Choose Running Process") {
+                        PIDProcessPicker(onSelect: selectProcess)
+                    }
+                }
+
+                Section("Script (Optional)") {
+                    LabeledContent(
+                        "Selected Script",
+                        value: selectedScriptURL?.lastPathComponent ?? "None".localized
+                    )
+
+                    Button(selectedScriptURL == nil ? "Choose Script".localized : "Change Script".localized) {
+                        isShowingScriptPicker = true
+                    }
+                    .disabled(!ProcessInfo.processInfo.hasTXM)
+
+                    if selectedScriptURL != nil {
+                        Button("Remove Script", role: .destructive) {
+                            scriptSelection = nil
+                        }
+                    }
+
+                    if !ProcessInfo.processInfo.hasTXM {
+                        Text("Script execution is disabled on this device.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("Enable JIT by PID")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Enable JIT") {
+                        if let pid {
+                            onEnable(pid, selectedScriptURL)
+                        }
+                    }
+                    .disabled(pid == nil)
+                }
+            }
+            .sheet(isPresented: $isShowingScriptPicker) {
+                ScriptListView(allowsNoScript: false) { scriptURL in
+                    scriptSelection = scriptURL.map { (url: $0, suggestedPID: nil) }
+                    isShowingScriptPicker = false
+                }
+            }
+        }
+    }
+
+    private func selectProcess(_ choice: PIDProcessPicker.Choice) {
+        pidText = String(choice.process.pid)
+        if scriptSelection?.suggestedPID != nil {
+            scriptSelection = nil
+        }
+        guard ProcessInfo.processInfo.hasTXM, let bundleID = choice.bundleID else { return }
+
+        if let assignedName = ScriptStore.assignedScriptName(for: bundleID),
+           let url = try? ScriptStore.scriptURL(named: assignedName),
+           FileManager.default.isReadableFile(atPath: url.path) {
+            scriptSelection = (url, choice.process.pid)
+        } else if #available(iOS 26, *),
+                  let appName = choice.appName,
+                  let resource = ScriptStore.autoScriptResource(for: appName),
+                  let url = try? ScriptStore.scriptURL(named: resource.fileName),
+                  FileManager.default.isReadableFile(atPath: url.path) {
+            scriptSelection = (url, choice.process.pid)
+        }
+    }
+}
+
+private struct PIDProcessPicker: View {
+    struct Choice: Identifiable {
+        let process: ProcessInfoEntry
+        let appName: String?
+        let bundleID: String?
+
+        var id: Int { process.pid }
+        var title: String { appName ?? process.processName }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var choices: [Choice]?
+    @State private var searchText = ""
+    @State private var isLoading = false
+    @State private var loadError: String?
+
+    let onSelect: (Choice) -> Void
+
+    private var filteredChoices: [Choice] {
+        let choices = choices ?? []
+        guard !searchText.isEmpty else { return choices }
+        return choices.filter {
+            $0.title.localizedCaseInsensitiveContains(searchText) ||
+            $0.process.processName.localizedCaseInsensitiveContains(searchText) ||
+            String($0.process.pid).contains(searchText)
+        }
+    }
+
+    var body: some View {
+        let visibleChoices = filteredChoices
+        List {
+            if let loadError {
+                Text(loadError)
+                    .foregroundStyle(.secondary)
+                Button("Try Again") { Task { await loadProcesses() } }
+            } else if choices != nil && visibleChoices.isEmpty {
+                Text("No matching processes.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(visibleChoices) { choice in
+                    Button {
+                        onSelect(choice)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(choice.title)
+                            Spacer()
+                            Text(choice.process.pidLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .overlay {
+            if choices == nil && loadError == nil {
+                VStack(spacing: 8) {
+                    ProgressView()
+                    Text("Loading Processes…")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .navigationTitle("Running Processes")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText)
+        .task {
+            while !Task.isCancelled {
+                await loadProcesses()
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    break
+                }
+            }
+        }
+        .refreshable { await loadProcesses() }
+    }
+
+    private func loadProcesses() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let loaded = try await Task.detached(priority: .utility) {
+                let context = JITEnableContext.shared
+                let processes = try context.fetchProcessList().compactMap(ProcessInfoEntry.init(dictionary:))
+                let apps = (try? context.getDebuggableAppProcessNames()) ?? []
+                return processes.compactMap { process -> Choice? in
+                    guard process.pid > 0, process.pid <= Int(Int32.max) else { return nil }
+                    let path = process.executablePath
+                    let decodedPath = path.removingPercentEncoding ?? path
+                    let executablePath = (decodedPath as NSString).standardizingPath
+                    let components = decodedPath.lowercased().split(separator: "/").map {
+                        let component = String($0)
+                        if component.hasSuffix(".app") || component.hasSuffix(".appex") {
+                            return (component as NSString).deletingPathExtension
+                        }
+                        return component
+                    }
+                    let isLiveContainer = decodedPath.localizedCaseInsensitiveContains("livecontainer")
+                    let pathMatches = apps.filter { app in
+                        guard let appPath = app.path, !appPath.isEmpty else { return false }
+                        let bundlePath = (appPath as NSString).standardizingPath
+                        return executablePath.hasPrefix(bundlePath + "/")
+                    }
+                    let matches = pathMatches.isEmpty ? apps.filter { app in
+                        components.contains(app.name.lowercased()) ||
+                            components.contains(app.bundleID.lowercased()) ||
+                            app.executable.map { components.contains($0.lowercased()) } == true
+                    } : pathMatches
+                    guard isLiveContainer || !matches.isEmpty else { return nil }
+                    let match = matches.count == 1 ? matches.first : nil
+                    return Choice(
+                        process: process,
+                        appName: match?.name,
+                        bundleID: match?.bundleID
+                    )
+                }.sorted {
+                    let order = $0.title.localizedStandardCompare($1.title)
+                    return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            choices = loaded
+            loadError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadError = error.localizedDescription
+        }
     }
 }
 

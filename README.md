@@ -52,9 +52,9 @@ Implementation notes:
 > **Notice:** StikDebug is no longer available on the App Store. Please use the official download methods below.
 
 <h3 align="center">
-<a href="https://altdirect.app/?url=https://stikdebug.xyz/index.json" target="_blank"><img src="https://altdirect.app/assets/png/AltSource_Blue.png" alt="Add AltSource" width="200"></a>
+<a href="https://altdirect.app/?url=https://stikdebug.xyz/index.json&app=com.stik.stikdebug" target="_blank"><img src="https://altdirect.app/assets/png/AltSource_Blue.png" alt="Add AltSource" width="200"></a>
 &nbsp;
-<a href="https://github.com/StikDebug/StikDebug/releases/latest/download/StikDebug-3.1.15.ipa" target="_blank"><img src="https://altdirect.app/assets/png/Download_Blue.png" alt="Download .ipa" width="200"></a>
+<a href="https://github.com/StikDebug/StikDebug/releases/latest" target="_blank"><img src="https://altdirect.app/assets/png/Download_Blue.png" alt="Download .ipa" width="200"></a>
 </h3>
 
 ## Compatibility
@@ -65,6 +65,8 @@ Implementation notes:
 | 17.4 – 18.x              | Fully supported      | Stable                                                                |
 | 26.0+              | Supported            | Limited App Availability (Developers need to update their apps to work.) |
 
+See [Officially Supported Apps](SUPPORTED_APPS.md) for the apps supported by the StikDebug team and their bundled scripts.
+
 ## How to Enable JIT
 
 StikDebug enables **JIT** for sideloaded apps on iOS 17.4+ without needing a computer after the initial pairing setup.
@@ -73,21 +75,23 @@ StikDebug enables **JIT** for sideloaded apps on iOS 17.4+ without needing a com
 - StikDebug installed (via AltSource, direct .ipa, or self-built)
 - A valid **pairing file** (.plist / .mobiledevicepairing) for your device
 - SideStore / AltStore / similar sideload tool (for app refreshing)
-- A loopback VPN such as [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044)
+- [Clash Mi](https://apps.apple.com/app/clash-mi/id6744321968) with the [loopback.yaml profile](loopback.yaml)
 
 ### Steps
 1. **Obtain a pairing file**  
-   - Detailed guide: [Pairing File Instructions](https://github.com/StikDebug/StikDebug-Guide/blob/main/pairing_file.md) (or ask in Discord).
+   - Detailed guide: [Pairing File Instructions](PAIRING.md) (or ask in Discord).
 
 2. **Set up VPN**  
-   - Launch LocalDevVPN and enable the VPN.
+   - In StikDebug, open **Settings → Set Up Loopback VPN** to download Clash Mi and import the profile.
+   - In Clash Mi, select **loopback.yaml** and turn on the VPN. Allow iOS to add the VPN configuration if prompted, then return to StikDebug.
 
-4. **Enable JIT for an app**  
+3. **Enable JIT for an app**
    - Launch StikDebug and tap the `Enable JIT` button.
    - Select your sideloaded app from the list in StikDebug.  
 
 **Troubleshooting**  
-- "Connection dropped" or loopback errors → Check iOS version compatibility / beta warnings.  
+- Loopback VPN errors → Check that the **loopback.yaml** profile is selected and running in Clash Mi.
+- If Clash Mi opens without connecting, turn on the VPN in Clash Mi, then return to StikDebug. This can happen when Clash Mi was fully closed.
 - Heartbeat errors → Ensure that the VPN is on and that you are connected to Wi-Fi. It may be a pairing file issue.
 - Pairing file issues → Replace file with device unlocked & trusted.  
 - Still stuck? Join the [Discord](https://discord.gg/ZnNcrRT3M8) with logs/screenshots.
@@ -113,7 +117,7 @@ StikDebug enables **JIT** for sideloaded apps on iOS 17.4+ without needing a com
 
 ### Requirements
 - macOS (latest recommended)
-- Xcode 16+ (Xcode 26+ preferred for iOS 26+ support)
+- Xcode 27 or later (required for the new `.xcproj` project format)
 - iOS device on iOS 17.4+ (for testing)
 - Git
 - Basic Xcode/Swift knowledge

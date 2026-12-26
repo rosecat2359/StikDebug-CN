@@ -55,7 +55,7 @@ private enum IdeviceBridge {
             }
             return data
         } catch let error as NSError {
-            throw makeError(code: error.code, message: "Failed to read \(description): \(error.localizedDescription)")
+            throw makeError(code: error.code, message: "Failed to read %@: %@".localized(description, error.localizedDescription))
         }
     }
 
@@ -118,17 +118,25 @@ private enum IdeviceBridge {
         return try body(client)
     }
 
-    static func plistDictionaries(adapter: OpaquePointer, handshake: OpaquePointer) throws -> [[String: Any]] {
+    static func plistDictionaries(adapter: OpaquePointer, handshake: OpaquePointer, applicationType: String? = nil) throws -> [[String: Any]] {
         try withConnectedClient(
-            fallback: "Failed to connect to installation proxy",
-            missingClientMessage: "Installation proxy client was not created",
+            fallback: "Failed to connect to installation proxy".localized,
+            missingClientMessage: "Installation proxy client was not created".localized,
             connect: { installation_proxy_connect_rsd(adapter, handshake, $0) },
             cleanup: { installation_proxy_client_free($0) }
         ) { client in
             var rawApps: UnsafeMutableRawPointer?
             var count = 0
-            if let ffiError = installation_proxy_get_apps(client, nil, nil, 0, &rawApps, &count) {
-                throw consumeFFIError(ffiError, fallback: "Failed to fetch installed apps")
+            let ffiError: UnsafeMutablePointer<IdeviceFfiError>?
+            if let applicationType {
+                ffiError = applicationType.withCString {
+                    installation_proxy_get_apps(client, $0, nil, 0, &rawApps, &count)
+                }
+            } else {
+                ffiError = installation_proxy_get_apps(client, nil, nil, 0, &rawApps, &count)
+            }
+            if let ffiError {
+                throw consumeFFIError(ffiError, fallback: "Failed to fetch installed apps".localized)
             }
 
             guard let rawApps, count > 0 else { return [] }
@@ -263,15 +271,48 @@ private enum IdeviceBridge {
 }
 
 extension JITEnableContext {
-    func isDeveloperDiskImageMounted() throws -> Bool {
-        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+    func developerDiskImage(for configuration: DeviceConnectionContext.Configuration) throws -> DeveloperDiskImage {
+        try cachedDeveloperDiskImage(for: configuration) { adapter, handshake in
+            try IdeviceBridge.withConnectedClient(
+                fallback: "Failed to connect to lockdownd".localized,
+                missingClientMessage: "Lockdownd client was not created".localized,
+                connect: { lockdownd_connect_rsd(adapter, handshake, $0) },
+                cleanup: { lockdownd_client_free($0) }
+            ) { client in
+                func value(for key: String) throws -> String? {
+                    var plist: plist_t?
+                    defer { plist_free(plist) }
+                    if let error = lockdownd_get_value(client, key, nil, &plist) {
+                        throw IdeviceBridge.consumeFFIError(error, fallback: "Failed to query %@".localized(key))
+                    }
+                    guard let plist else { return nil }
+                    return IdeviceBridge.string(from: plist_get_string_ptr(plist, nil))
+                }
+
+                guard let productType = try value(for: "ProductType") else {
+                    throw DDIDownloadError.unsupportedDevice
+                }
+                let version = try value(for: "ProductVersion")?.split(separator: ".", omittingEmptySubsequences: false)
+                guard let version, let major = version.first.flatMap({ Int($0) }),
+                      let minor = Int(version.dropFirst().first ?? "0") else {
+                    throw DDIDownloadError.invalidDeviceVersion
+                }
+                return try DeveloperDiskImage(productType: productType, majorVersion: major, minorVersion: minor)
+            }
+        }
+    }
+
+    func isDeveloperDiskImageMounted(
+        _ image: DeveloperDiskImage, configuration: DeviceConnectionContext.Configuration
+    ) throws -> Bool {
+        try withConnectedTunnel(configuration: configuration) { adapter, handshake in
             var cryptexQuerySucceeded = false
             var cryptexQueryError: NSError?
-            if DeveloperDiskImageService.usesCryptexDDI {
+            if image.usesCryptex {
                 var installed: UnsafeMutablePointer<InstalledCryptexC>?
                 defer { cryptexd_free_installed_cryptex(installed) }
                 if let ffiError = cryptexd_installed_ddi(adapter, handshake, &installed) {
-                    cryptexQueryError = IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to query installed DDI cryptex")
+                    cryptexQueryError = IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to query installed DDI cryptex".localized)
                 } else {
                     cryptexQuerySucceeded = true
                     if installed != nil {
@@ -282,15 +323,20 @@ extension JITEnableContext {
 
             do {
                 return try IdeviceBridge.withConnectedClient(
-                    fallback: "Failed to connect to image mounter",
-                    missingClientMessage: "Image mounter client was not created",
+                    fallback: "Failed to connect to image mounter".localized,
+                    missingClientMessage: "Image mounter client was not created".localized,
                     connect: { image_mounter_connect_rsd(adapter, handshake, $0) },
                     cleanup: { image_mounter_free($0) }
                 ) { client in
                     var devices: UnsafeMutablePointer<plist_t?>?
                     var deviceCount = 0
                     if let error = image_mounter_copy_devices(client, &devices, &deviceCount) {
-                        throw IdeviceBridge.consumeFFIError(error, fallback: "Failed to fetch mounted devices")
+                        let error = IdeviceBridge.consumeFFIError(error, fallback: "Failed to fetch mounted devices".localized)
+                        // The image mounter can return GetProhibited or ImageNotMounted with no image mounted.
+                        if error.code == 14 || error.code == 29 {
+                            return false
+                        }
+                        throw error
                     }
                     if let devices {
                         for index in 0..<deviceCount {
@@ -312,10 +358,23 @@ extension JITEnableContext {
         }
     }
 
-    func installCryptexDDI(from directoryPath: String) throws {
+    func mountDeveloperDiskImage(
+        _ image: DeveloperDiskImage, from directory: URL, configuration: DeviceConnectionContext.Configuration
+    ) throws {
+        guard configuration == .init() else { throw CancellationError() }
+        try withFreshDebugTunnel(hostname: "StikDebug", configuration: configuration) { adapter, handshake in
+            if image.usesCryptex {
+                try installCryptexDDI(from: directory.path, adapter: adapter, handshake: handshake)
+            } else {
+                try mountPersonalDDI(from: directory, adapter: adapter, handshake: handshake)
+            }
+        }
+    }
+
+    private func installCryptexDDI(from directoryPath: String, adapter: OpaquePointer, handshake: OpaquePointer) throws {
         var assets: OpaquePointer?
         if let ffiError = cryptex1_assets_load(directoryPath, &assets) {
-            throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to load DDI cryptex assets")
+            throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to load DDI cryptex assets".localized)
         }
 
         guard let assets else {
@@ -323,62 +382,58 @@ extension JITEnableContext {
         }
         defer { cryptex1_assets_free(assets) }
 
-        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
-            if let ffiError = cryptexd_install_ddi(adapter, handshake, assets, nil) {
-                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to install DDI cryptex")
-            }
+        if let ffiError = cryptexd_install_ddi(adapter, handshake, assets, nil) {
+            throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to install DDI cryptex".localized)
         }
     }
 
-    func mountPersonalDDI(withImagePath imagePath: String, trustcachePath: String, manifestPath: String) throws {
-        let imageData = try IdeviceBridge.mappedFileData(atPath: imagePath, description: "developer disk image")
-        let trustcacheData = try IdeviceBridge.mappedFileData(atPath: trustcachePath, description: "developer disk image trust cache")
-        let manifestData = try IdeviceBridge.mappedFileData(atPath: manifestPath, description: "developer disk image manifest")
+    private func mountPersonalDDI(from directory: URL, adapter: OpaquePointer, handshake: OpaquePointer) throws {
+        let imageData = try IdeviceBridge.mappedFileData(atPath: directory.appendingPathComponent("Image.dmg").path, description: "developer disk image".localized)
+        let trustcacheData = try IdeviceBridge.mappedFileData(atPath: directory.appendingPathComponent("Image.dmg.trustcache").path, description: "developer disk image trust cache".localized)
+        let manifestData = try IdeviceBridge.mappedFileData(atPath: directory.appendingPathComponent("BuildManifest.plist").path, description: "developer disk image manifest".localized)
 
-        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
-            let uniqueChipID = try IdeviceBridge.withConnectedClient(
-                fallback: "Failed to connect to lockdownd",
-                missingClientMessage: "Lockdownd client was not created",
-                connect: { lockdownd_connect_rsd(adapter, handshake, $0) },
-                cleanup: { lockdownd_client_free($0) }
-            ) { lockdownClient in
-                var uniqueChipIDPlist: plist_t?
-                if let ffiError = lockdownd_get_value(lockdownClient, "UniqueChipID", nil, &uniqueChipIDPlist) {
-                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to query UniqueChipID")
-                }
-                defer { plist_free(uniqueChipIDPlist) }
-                return try IdeviceBridge.uint64Value(from: uniqueChipIDPlist, fieldName: "UniqueChipID")
+        let uniqueChipID = try IdeviceBridge.withConnectedClient(
+            fallback: "Failed to connect to lockdownd".localized,
+            missingClientMessage: "Lockdownd client was not created".localized,
+            connect: { lockdownd_connect_rsd(adapter, handshake, $0) },
+            cleanup: { lockdownd_client_free($0) }
+        ) { lockdownClient in
+            var uniqueChipIDPlist: plist_t?
+            if let ffiError = lockdownd_get_value(lockdownClient, "UniqueChipID", nil, &uniqueChipIDPlist) {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to query UniqueChipID".localized)
             }
+            defer { plist_free(uniqueChipIDPlist) }
+            return try IdeviceBridge.uint64Value(from: uniqueChipIDPlist, fieldName: "UniqueChipID")
+        }
 
-            try IdeviceBridge.withConnectedClient(
-                fallback: "Failed to connect to image mounter",
-                missingClientMessage: "Image mounter client was not created",
-                connect: { image_mounter_connect_rsd(adapter, handshake, $0) },
-                cleanup: { image_mounter_free($0) }
-            ) { imageMounterClient in
-                let ffiError = imageData.withUnsafeBytes { imageBuffer in
-                    trustcacheData.withUnsafeBytes { trustcacheBuffer in
-                        manifestData.withUnsafeBytes { manifestBuffer in
-                            image_mounter_mount_personalized_rsd(
-                                imageMounterClient,
-                                adapter,
-                                handshake,
-                                imageBuffer.bindMemory(to: UInt8.self).baseAddress,
-                                imageData.count,
-                                trustcacheBuffer.bindMemory(to: UInt8.self).baseAddress,
-                                trustcacheData.count,
-                                manifestBuffer.bindMemory(to: UInt8.self).baseAddress,
-                                manifestData.count,
-                                nil,
-                                uniqueChipID
-                            )
-                        }
+        try IdeviceBridge.withConnectedClient(
+            fallback: "Failed to connect to image mounter".localized,
+            missingClientMessage: "Image mounter client was not created".localized,
+            connect: { image_mounter_connect_rsd(adapter, handshake, $0) },
+            cleanup: { image_mounter_free($0) }
+        ) { imageMounterClient in
+            let ffiError = imageData.withUnsafeBytes { imageBuffer in
+                trustcacheData.withUnsafeBytes { trustcacheBuffer in
+                    manifestData.withUnsafeBytes { manifestBuffer in
+                        image_mounter_mount_personalized_rsd(
+                            imageMounterClient,
+                            adapter,
+                            handshake,
+                            imageBuffer.bindMemory(to: UInt8.self).baseAddress,
+                            imageData.count,
+                            trustcacheBuffer.bindMemory(to: UInt8.self).baseAddress,
+                            trustcacheData.count,
+                            manifestBuffer.bindMemory(to: UInt8.self).baseAddress,
+                            manifestData.count,
+                            nil,
+                            uniqueChipID
+                        )
                     }
                 }
+            }
 
-                if let ffiError {
-                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to mount personalized DDI")
-                }
+            if let ffiError {
+                throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to mount personalized DDI".localized)
             }
         }
     }
@@ -386,8 +441,8 @@ extension JITEnableContext {
     func fetchAllProfiles() throws -> [Data] {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.withConnectedClient(
-                fallback: "Failed to connect to misagent",
-                missingClientMessage: "Misagent client was not created",
+                fallback: "Failed to connect to misagent".localized,
+                missingClientMessage: "Misagent client was not created".localized,
                 domain: "profiles",
                 connect: { misagent_connect_rsd(adapter, handshake, $0) },
                 cleanup: { misagent_client_free($0) }
@@ -399,7 +454,7 @@ extension JITEnableContext {
                 if let ffiError = misagent_copy_all(misagentClient, &profilePointers, &profileLengths, &profileCount) {
                     throw IdeviceBridge.consumeFFIError(
                         ffiError,
-                        fallback: "Failed to fetch provisioning profiles",
+                        fallback: "Failed to fetch provisioning profiles".localized,
                         domain: "profiles"
                     )
                 }
@@ -428,8 +483,8 @@ extension JITEnableContext {
     func removeProfile(withUUID uuid: String) throws {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.withConnectedClient(
-                fallback: "Failed to connect to misagent",
-                missingClientMessage: "Misagent client was not created",
+                fallback: "Failed to connect to misagent".localized,
+                missingClientMessage: "Misagent client was not created".localized,
                 domain: "profiles",
                 connect: { misagent_connect_rsd(adapter, handshake, $0) },
                 cleanup: { misagent_client_free($0) }
@@ -437,7 +492,7 @@ extension JITEnableContext {
                 if let ffiError = misagent_remove(misagentClient, uuid) {
                     throw IdeviceBridge.consumeFFIError(
                         ffiError,
-                        fallback: "Failed to remove provisioning profile",
+                        fallback: "Failed to remove provisioning profile".localized,
                         domain: "profiles"
                     )
                 }
@@ -448,8 +503,8 @@ extension JITEnableContext {
     func addProfile(_ profile: Data) throws {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.withConnectedClient(
-                fallback: "Failed to connect to misagent",
-                missingClientMessage: "Misagent client was not created",
+                fallback: "Failed to connect to misagent".localized,
+                missingClientMessage: "Misagent client was not created".localized,
                 domain: "profiles",
                 connect: { misagent_connect_rsd(adapter, handshake, $0) },
                 cleanup: { misagent_client_free($0) }
@@ -465,7 +520,7 @@ extension JITEnableContext {
                 if let ffiError {
                     throw IdeviceBridge.consumeFFIError(
                         ffiError,
-                        fallback: "Failed to add provisioning profile",
+                        fallback: "Failed to add provisioning profile".localized,
                         domain: "profiles"
                     )
                 }
@@ -477,15 +532,15 @@ extension JITEnableContext {
         try IdeviceBridge.processQueue.sync {
             try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
                 try IdeviceBridge.withConnectedClient(
-                    fallback: "Unable to open AppService",
-                    missingClientMessage: "AppService client was not created",
+                    fallback: "Unable to open AppService".localized,
+                    missingClientMessage: "AppService client was not created".localized,
                     connect: { app_service_connect_rsd(adapter, handshake, $0) },
                     cleanup: { app_service_free($0) }
                 ) { appService in
                     var processes: UnsafeMutablePointer<ProcessTokenC>?
                     var count = UInt(0)
                     if let ffiError = app_service_list_processes(appService, &processes, &count) {
-                        throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to list processes")
+                        throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to list processes".localized)
                     }
 
                     defer {
@@ -517,8 +572,8 @@ extension JITEnableContext {
     func sendSignal(_ signal: Int32, toProcessWithPID pid: Int32) throws {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.withConnectedClient(
-                fallback: "Unable to open AppService",
-                missingClientMessage: "AppService client was not created",
+                fallback: "Unable to open AppService".localized,
+                missingClientMessage: "AppService client was not created".localized,
                 connect: { app_service_connect_rsd(adapter, handshake, $0) },
                 cleanup: { app_service_free($0) }
             ) { appService in
@@ -531,7 +586,7 @@ extension JITEnableContext {
                 }
 
                 if let ffiError {
-                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to send signal \(signal) to process")
+                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to send signal %d to process".localized(signal))
                 }
             }
         }
@@ -539,6 +594,12 @@ extension JITEnableContext {
 
     func killProcess(withPID pid: Int32) throws {
         try sendSignal(Int32(SIGKILL), toProcessWithPID: pid)
+    }
+
+    func killProcess(withName name: String) throws {
+        let entries = try fetchProcessList().compactMap(ProcessInfoEntry.init(dictionary:))
+        let pid = try ProcessInfoEntry.pid(named: name, in: entries)
+        try killProcess(withPID: pid)
     }
 
     func getAppList() throws -> [String: String] {
@@ -561,6 +622,16 @@ extension JITEnableContext {
         }
     }
 
+    func getDebuggableAppProcessNames() throws -> [(bundleID: String, name: String, executable: String?, path: String?)] {
+        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+            try IdeviceBridge.plistDictionaries(adapter: adapter, handshake: handshake).compactMap { app in
+                guard IdeviceBridge.hasGetTaskAllow(app),
+                      let bundleID = app["CFBundleIdentifier"] as? String, !bundleID.isEmpty else { return nil }
+                return (bundleID, IdeviceBridge.appName(from: app), app["CFBundleExecutable"] as? String, app["Path"] as? String)
+            }
+        }
+    }
+
     func getHiddenSystemApps() throws -> [String: String] {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.appDictionary(
@@ -580,18 +651,47 @@ extension JITEnableContext {
         }
     }
 
-    func getAppIcon(withBundleId bundleId: String) throws -> UIImage {
-        try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
+    func getAppIcon(withBundleId bundleID: String, configuration: DeviceConnectionContext.Configuration) throws -> UIImage {
+        guard configuration == .init() else { throw CancellationError() }
+        try ensureTunnel()
+
+        if (try? developerDiskImage(for: configuration))?.isAppleTV == true {
+            return try withConnectedTunnel(configuration: configuration) { adapter, handshake in
+                try IdeviceBridge.withConnectedClient(
+                    fallback: "Failed to connect to CoreDevice Icon Service".localized,
+                    missingClientMessage: "CoreDevice Icon Service client was not created".localized,
+                    connect: { icon_service_connect_rsd(adapter, handshake, $0) },
+                    cleanup: { icon_service_free($0) }
+                ) { client in
+                    var icon: UnsafeMutablePointer<AppIconC>?
+                    defer { icon_service_free_icon(icon) }
+                    if let error = icon_service_fetch_icon(client, bundleID, nil, 160, 90, 2, 0, &icon) {
+                        throw IdeviceBridge.consumeFFIError(error, fallback: "Failed to fetch CoreDevice app icon".localized)
+                    }
+
+                    guard let icon, icon.pointee.is_placeholder == 0,
+                          let bytes = icon.pointee.png_data,
+                          let length = Int(exactly: icon.pointee.png_data_len), length > 0,
+                          let image = UIImage(data: Data(bytes: bytes, count: length)) else {
+                        throw IdeviceBridge.makeError(message: "CoreDevice Icon Service returned no usable artwork".localized)
+                    }
+                    return image
+                }
+            }
+        }
+
+        guard configuration == .init() else { throw CancellationError() }
+        return try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.withConnectedClient(
-                fallback: "Failed to connect to SpringBoard Services",
-                missingClientMessage: "SpringBoard Services client was not created",
+                fallback: "Failed to connect to SpringBoard Services".localized,
+                missingClientMessage: "SpringBoard Services client was not created".localized,
                 connect: { springboard_services_connect_rsd(adapter, handshake, $0) },
                 cleanup: { springboard_services_free($0) }
             ) { client in
                 var rawIconData: UnsafeMutableRawPointer?
                 var rawIconLength = 0
-                if let ffiError = springboard_services_get_icon(client, bundleId, &rawIconData, &rawIconLength) {
-                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to get app icon")
+                if let ffiError = springboard_services_get_icon(client, bundleID, &rawIconData, &rawIconLength) {
+                    throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to get app icon".localized)
                 }
 
                 guard let rawIconData, rawIconLength > 0 else {
@@ -613,8 +713,8 @@ extension JITEnableContext {
     func ideviceInfoInit() throws -> OpaquePointer {
         try IdeviceBridge.withTunnelHandles(for: self) { adapter, handshake in
             try IdeviceBridge.connectClient(
-                fallback: "Failed to connect to lockdownd",
-                missingClientMessage: "Lockdownd client was not created",
+                fallback: "Failed to connect to lockdownd".localized,
+                missingClientMessage: "Lockdownd client was not created".localized,
                 domain: "profiles",
                 connect: { lockdownd_connect_rsd(adapter, handshake, $0) }
             )
@@ -626,7 +726,7 @@ extension JITEnableContext {
 
         var plistObject: plist_t?
         if let ffiError = lockdownd_get_value(lockdownClient, nil, nil, &plistObject) {
-            throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to fetch device info")
+            throw IdeviceBridge.consumeFFIError(ffiError, fallback: "Failed to fetch device info".localized)
         }
 
         guard let plistObject else {
@@ -685,7 +785,32 @@ struct ProcessInfoEntry: Identifiable {
         return entries.compactMap(Self.init(dictionary:))
     }
 
+    static func pid(named name: String, in entries: [ProcessInfoEntry]) throws -> Int32 {
+        guard !name.isEmpty else {
+            throw IdeviceBridge.makeError(message: "A process name is required.".localized)
+        }
+        let matches = entries.filter { $0.processName == name }
+        guard let match = matches.first else {
+            throw IdeviceBridge.makeError(message: "No running process named %@ was found.".localized(name))
+        }
+        guard matches.count == 1 else {
+            throw IdeviceBridge.makeError(message: "More than one process is named %@. Use a PID to select the process.".localized(name))
+        }
+        guard let pid = Int32(exactly: match.pid), pid > 0 else {
+            throw IdeviceBridge.makeError(message: "The process has an invalid PID.".localized)
+        }
+        return pid
+    }
+
+    var processName: String {
+        URL(string: rawPath)?.lastPathComponent ?? (executablePath as NSString).lastPathComponent
+    }
+
     var id: Int { pid }
+
+    var pidLabel: String {
+        String(format: "PID %lld".localized, Int64(pid))
+    }
 
     var executablePath: String {
         rawPath.replacingOccurrences(of: "file://", with: "")
@@ -701,7 +826,7 @@ struct ProcessInfoEntry: Identifiable {
         if let component = executablePath.split(separator: "/").last {
             return String(component)
         }
-        return "Process \(pid)"
+        return "Process %lld".localized(Int64(pid))
     }
 
     var stableIdentifier: String {
@@ -786,6 +911,14 @@ enum LocationSimulationCommandQueue {
 }
 
 func simulate_location(_ deviceIP: String, _ latitude: Double, _ longitude: Double, _ pairingFile: String) -> Int32 {
+    guard FileManager.default.fileExists(atPath: pairingFile) else {
+        _ = clear_simulated_location()
+        DispatchQueue.main.async {
+            LocationSimulationSession.shared.stop()
+        }
+        return LocationSimulationStatus.pairingRead
+    }
+
     if let locationSimulation = LocationSimulationState.locationSimulation {
         if let ffiError = location_simulation_set(locationSimulation, latitude, longitude) {
             idevice_error_free(ffiError)
@@ -872,6 +1005,10 @@ func simulate_location(_ deviceIP: String, _ latitude: Double, _ longitude: Doub
         return LocationSimulationStatus.locationSet
     }
 
+    DeviceConnectionContext.recordSuccessfulLoopbackConnection(to: deviceIP)
+    let conditions = deviceIP == DeviceConnectionContext.defaultTargetIPAddress ? ConnectionDiagnostics.networkConditions() : nil
+    let notice = ConnectionDiagnostics.connectedNotice(targetIP: deviceIP, conditions: conditions)
+    NotificationCenter.default.post(name: .locationTunnelConnected, object: notice)
     return LocationSimulationStatus.ok
 }
 
@@ -889,4 +1026,93 @@ func clear_simulated_location() -> Int32 {
     }
 
     return LocationSimulationStatus.ok
+}
+
+struct PairingDestinationApp: Identifiable, Sendable {
+    let bundleID: String
+    let name: String
+    let path: String
+    var id: String { bundleID }
+
+    static func isLiveContainer(bundleID: String, names: [String]) -> Bool {
+        if bundleID.lowercased().hasPrefix("com.kdt.livecontainer") {
+            return true
+        }
+        return names.contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .range(of: "^LiveContainer(?:[0-9]+|[ ]+[0-9]+|[ ]*\\([^)]*\\))?$", options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+}
+
+extension JITEnableContext {
+    func pairingDestinationApps(target: PairingPlacementTarget? = nil) throws -> [PairingDestinationApp] {
+        try withFreshDebugTunnel(hostname: "StikDebugPairingApps", target: target) { adapter, handshake in
+            let paths = [
+                "Antrag": "pairingFile.plist",
+                "Auto Capture": "rpPairingFile.plist",
+                "Feather": "pairingFile.plist",
+                "Ksign": "pairingFile.plist",
+                "LiveContainer": "SideStore/Documents/ALTPairingFile.mobiledevicepairing",
+                "Protokolle": "pairingFile.plist",
+                "Reynard": "pairingFile.plist",
+                "SideStore": "ALTPairingFile.mobiledevicepairing",
+                "StikDebug": "pairingFile.plist",
+                "StosDebug": "pairingFile.plist"
+            ]
+            let installed = try IdeviceBridge.plistDictionaries(adapter: adapter, handshake: handshake)
+            let supported = installed.compactMap { app -> PairingDestinationApp? in
+                guard let bundleID = app["CFBundleIdentifier"] as? String else { return nil }
+                let name = IdeviceBridge.appName(from: app)
+                let names = [name, app["CFBundleName"] as? String ?? ""]
+                let isLiveContainer = PairingDestinationApp.isLiveContainer(bundleID: bundleID, names: names)
+                let path = isLiveContainer ? paths["LiveContainer"] : paths.first { entry in
+                    names.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .localizedCaseInsensitiveCompare(entry.key) == .orderedSame }
+                }?.value
+                guard let path, bundleID != "com.stik.sj",
+                      target != nil || isLiveContainer || bundleID != Bundle.main.bundleIdentifier else { return nil }
+                return PairingDestinationApp(bundleID: bundleID, name: name, path: path)
+            }
+            LogManager.shared.addInfoLog("Pairing destinations: \(installed.count) installed app records, \(supported.count) supported apps")
+            return supported.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+    }
+
+    func placePairingFile(_ data: Data, in app: PairingDestinationApp, target: PairingPlacementTarget? = nil) throws {
+        try withFreshDebugTunnel(hostname: "StikDebugPairingPlacement", target: target) { adapter, handshake in
+            let client = try IdeviceBridge.connectClient(
+                fallback: "Failed to connect to app Documents".localized,
+                missingClientMessage: "House Arrest client was not created".localized,
+                connect: { house_arrest_client_connect_rsd(adapter, handshake, $0) }
+            )
+            var afc: OpaquePointer?
+            // Vend consumes the House Arrest handle, including when it fails.
+            if let error = house_arrest_vend_documents(client, app.bundleID, &afc) {
+                throw IdeviceBridge.consumeFFIError(error, fallback: "Failed to open %@'s Documents folder".localized(app.name))
+            }
+            guard let afc else {
+                throw IdeviceBridge.makeError(message: "App Documents connection was not created".localized)
+            }
+            defer { afc_client_free(afc) }
+            var file: OpaquePointer?
+            if let error = afc_file_open(afc, "/Documents/\(app.path)", AfcWr, &file) {
+                throw IdeviceBridge.consumeFFIError(error, fallback: "Failed to open the pairing file in %@".localized(app.name))
+            }
+            guard let file else {
+                throw IdeviceBridge.makeError(message: "Pairing file handle was not created".localized)
+            }
+            let writeError = data.withUnsafeBytes {
+                afc_file_write(file, $0.bindMemory(to: UInt8.self).baseAddress, data.count)
+            }
+            let closeError = afc_file_close(file)
+            if let writeError {
+                if let closeError { idevice_error_free(closeError) }
+                throw IdeviceBridge.consumeFFIError(writeError, fallback: "Failed to write the pairing file to %@".localized(app.name))
+            }
+            if let closeError {
+                throw IdeviceBridge.consumeFFIError(closeError, fallback: "Failed to close the pairing file in %@".localized(app.name))
+            }
+        }
+    }
 }

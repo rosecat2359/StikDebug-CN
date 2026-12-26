@@ -27,6 +27,7 @@ struct ScriptListView: View {
     @State private var showDeleteConfirmation = false
     @State private var pendingDelete: URL? = nil
 
+    var allowsNoScript = true
     var onSelectScript: ((URL?) -> Void)? = nil
 
     private var isPickerMode: Bool { onSelectScript != nil }
@@ -40,7 +41,7 @@ struct ScriptListView: View {
     var body: some View {
         NavigationStack {
             List {
-                if isPickerMode {
+                if isPickerMode && allowsNoScript {
                     Section {
                         Button {
                             onSelectScript?(nil)
@@ -54,11 +55,11 @@ struct ScriptListView: View {
                     Section {
                         VStack(alignment: .leading, spacing: 4) {
                             Label(
-                                isPickerMode ? "No scripts available" : "No scripts found",
+                                isPickerMode ? "No scripts available".localized : "No scripts found".localized,
                                 systemImage: "doc.text.magnifyingglass"
                             )
                             .foregroundStyle(.secondary)
-                            Text(isPickerMode ? "Import a file or choose None." : "Tap New or Import to get started.")
+                            Text(isPickerMode ? (allowsNoScript ? "Import a file or choose None.".localized : "Import a script file.".localized) : "Tap New or Import to get started.".localized)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -67,9 +68,10 @@ struct ScriptListView: View {
                 } else {
                     Section {
                         ForEach(filteredScripts, id: \.self) { script in
+                            let canDelete = !isPickerMode && !ScriptStore.isBuiltInScript(script)
                             scriptRow(script)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    if !isPickerMode {
+                                    if canDelete {
                                         Button(role: .destructive) {
                                             pendingDelete = script
                                             showDeleteConfirmation = true
@@ -84,9 +86,14 @@ struct ScriptListView: View {
                                         Label("Copy Path", systemImage: "folder")
                                     }
                                     if !isPickerMode {
+                                        ShareLink(item: script) {
+                                            Label("Export", systemImage: "square.and.arrow.up")
+                                        }
                                         Button { saveDefaultScript(script) } label: {
                                             Label("Set Default", systemImage: "star")
                                         }
+                                    }
+                                    if canDelete {
                                         Divider()
                                         Button(role: .destructive) {
                                             pendingDelete = script
@@ -104,7 +111,7 @@ struct ScriptListView: View {
                 placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Search scripts…"
             )
-            .navigationTitle(isPickerMode ? "Choose Script" : "Scripts")
+            .navigationTitle((isPickerMode ? "Choose Script" : "Scripts").localized)
             .toolbar {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if !isPickerMode {
@@ -267,18 +274,10 @@ struct ScriptListView: View {
                 }
             }
             do {
-                guard let fileName = ScriptStore.normalizedScriptFileName(fileURL.lastPathComponent) else {
-                    throw CocoaError(.fileReadInvalidFileName)
-                }
-                let directory = try self.scriptsDirectory()
-                let dest = directory.appendingPathComponent(fileName)
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
-                try FileManager.default.copyItem(at: fileURL, to: dest)
+                let destination = try ScriptStore.importScript(from: fileURL)
                 DispatchQueue.main.async {
                     self.loadScripts()
-                    self.presentSuccess(title: "Imported".localized, message: fileName)
+                    self.presentSuccess(title: "Imported".localized, message: destination.lastPathComponent)
                 }
             } catch {
                 DispatchQueue.main.async {

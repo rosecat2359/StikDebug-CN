@@ -36,12 +36,17 @@ concurrency:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.1'
 
       - name: Show toolchain
         run: |
@@ -87,26 +92,22 @@ jobs:
           rm -rf Payload
 
           ls -lh StikDebug-unsigned.ipa
-          unzip -l StikDebug-unsigned.ipa | head -n 10
+          unzip -l StikDebug-unsigned.ipa | sed -n '1,10p'
 
-          if [ ! -d "$APP_PATH/zh-Hans.lproj" ]; then
-            echo "::error::zh-Hans.lproj is missing from the app bundle - the Chinese string catalog did not compile"
-            exit 1
-          fi
-          ls -la "$APP_PATH/zh-Hans.lproj"
-          if plutil -convert xml1 -o /tmp/zh-Hans.plist "$APP_PATH/zh-Hans.lproj/Localizable.strings" 2>/dev/null \
-             && grep -q "设置" /tmp/zh-Hans.plist; then
-            echo "Localization check: zh-Hans strings compiled and contain Chinese text"
-          else
-            echo "::warning::zh-Hans.lproj exists but the Chinese strings could not be verified"
-          fi
+          for BUNDLE in "$APP_PATH" "$APP_PATH/PlugIns/KeepAliveWidget.appex"; do
+            CATALOG="$BUNDLE/zh-Hans.lproj/Localizable.strings"
+            test "$(plutil -extract 'Settings' raw -o - "$CATALOG")" = '设置'
+            test "$(plutil -extract 'Simulating route' raw -o - "$CATALOG")" = '正在模拟路线'
+            echo "Verified Simplified Chinese strings in $BUNDLE"
+          done
+          test -f "$APP_PATH/zh-Hans.lproj/InfoPlist.strings"
 
       - name: Name the IPA
         id: ipa
         run: |
           set -euo pipefail
-          VERSION="$(grep -oE 'MARKETING_VERSION = [0-9.]+;' StikDebug.xcodeproj/project.pbxproj \
-            | sed -E 's/.*= ([0-9.]+);/\1/' | sort -V | tail -n 1)"
+          VERSION="$(plutil -extract CFBundleShortVersionString raw -o - build/StikDebug.xcarchive/Products/Applications/StikDebug.app/Info.plist)"
+          test -n "$VERSION"
           SHORT_SHA="${GITHUB_SHA::7}"
           NAME="StikDebug-${VERSION}-${SHORT_SHA}.ipa"
           mv StikDebug-unsigned.ipa "$NAME"
