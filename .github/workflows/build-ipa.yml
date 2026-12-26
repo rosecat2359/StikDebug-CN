@@ -22,10 +22,10 @@ on:
         description: "Build environment"
         type: choice
         options:
-          - macos-26
           - macos-26-intel
+          - macos-26
           - xcode-27
-        default: macos-26
+        default: macos-26-intel
       configuration:
         description: "Build configuration"
         type: choice
@@ -38,14 +38,16 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
+  group: build-ipa-${{ github.ref }}-${{ inputs.runner || 'macos-26-intel' }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
+    env:
+      PROJECT: ${{ inputs.runner == 'xcode-27' && 'StikDebug.xcodeproj' || 'StikDebugCI.xcodeproj' }}
 
     steps:
       - name: Checkout
@@ -62,20 +64,16 @@ jobs:
           xcode-select -p
           sw_vers
 
-      - name: Prepare project
+      - name: Prepare Xcode 26 project
+        if: inputs.runner != 'xcode-27'
         run: |
           set -euo pipefail
-          if xcodebuild -version | grep -q '^Xcode 26[.]'; then
-            brew install xcodegen
-            python3 .github/scripts/ipa_project.py > ipa-project.json
-            xcodegen generate --spec ipa-project.json
-            swiftpm=project.xcworkspace/xcshareddata/swiftpm
-            mkdir -p "StikDebugCI.xcodeproj/$swiftpm"
-            cp "StikDebug.xcodeproj/$swiftpm/Package.resolved" "StikDebugCI.xcodeproj/$swiftpm/"
-            echo 'PROJECT=StikDebugCI.xcodeproj' >> "$GITHUB_ENV"
-          else
-            echo 'PROJECT=StikDebug.xcodeproj' >> "$GITHUB_ENV"
-          fi
+          brew install xcodegen
+          python3 .github/scripts/ipa_project.py > ipa-project.json
+          xcodegen generate --spec ipa-project.json
+          swiftpm=project.xcworkspace/xcshareddata/swiftpm
+          mkdir -p "$PROJECT/$swiftpm"
+          cp "StikDebug.xcodeproj/$swiftpm/Package.resolved" "$PROJECT/$swiftpm/"
 
       - name: Resolve Swift packages
         run: |
