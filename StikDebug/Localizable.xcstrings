@@ -533,7 +533,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "一个外部链接想要启动 %@。"
+            "value": "外部链接想要启动应用 %@。"
           }
         }
       }
@@ -971,7 +971,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请检查设置中的目标设备 IP 和远程配对端口，并确保目标设备在您的网络上可访问。"
+            "value": "请检查“设置”中的“目标设备 IP”和“远程配对端口”，确保当前网络可以访问目标设备。"
           }
         }
       }
@@ -988,7 +988,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在设置中检查目标设备 IP。请输入一个 IPv4 地址，例如 10.7.0.1。"
+            "value": "请检查“设置”中的“目标设备 IP”，输入 IPv4 地址，例如 10.7.0.1。"
           }
         }
       }
@@ -1022,7 +1022,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请检查开发者模式是否已启用。尝试重新连接；如果服务仍不可用，请在设置中重新下载开发者映像。"
+            "value": "请确认已开启开发者模式，然后重新连接。如果服务仍不可用，请在“设置”中重新下载开发者磁盘映像。"
           }
         }
       }
@@ -1106,7 +1106,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择一个 Apple TV"
+            "value": "选择一台 Apple TV"
           }
         }
       }
@@ -1612,7 +1612,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "复制错误"
+            "value": "拷贝错误信息"
           }
         }
       }
@@ -1958,7 +1958,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不使用计算机创建配对文件。被配对的 iPhone 或 iPad 必须运行 iOS 或 iPadOS 27 或更高版本。也支持 Apple TV 配对。"
+            "value": "无需电脑即可创建配对文件。要配对的 iPhone 或 iPad 需运行 iOS 27、iPadOS 27 或更高版本。也支持与 Apple TV 配对。"
           }
         }
       }
@@ -2399,7 +2399,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "设备无法访问"
+            "value": "无法访问设备"
           }
         }
       }
@@ -2912,7 +2912,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入 StikDebug 显示的代码或通知中的代码。"
+            "value": "请输入 StikDebug 或其通知中显示的配对码。"
           }
         }
       }
@@ -2957,7 +2957,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 Apple TV 上输入显示的六位数字代码。"
+            "value": "请在此处输入 Apple TV 上显示的六位配对码。"
           }
         }
       }
@@ -2974,7 +2974,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在该设备的设置中输入此代码"
+            "value": "在本机的“设置”中输入此配对码"
           }
         }
       }
@@ -2991,7 +2991,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在另一台设备上输入此代码"
+            "value": "在另一台设备上输入此配对码"
           }
         }
       }
@@ -3036,7 +3036,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "错误已复制"
+            "value": "已拷贝错误信息"
           }
         }
       }
@@ -4159,7 +4159,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在这台设备上，StikDebug 在打开设置时仍然在运行。对于另一台设备，请保持此屏幕打开以查看其代码。"
+            "value": "配对本机时，打开“设置”后 StikDebug 仍会在后台运行。配对其他设备时，请停留在此页面查看配对码。"
           }
         }
       }
@@ -4221,7 +4221,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "转到隐私与安全 › 开发者模式。"
+            "value": "前往“隐私与安全性”→“开发者模式”。"
           }
         }
       }
@@ -4819,7 +4819,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "保持 LocalDevVPN 连接。启用飞行模式（或仅禁用蜂窝数据），然后重试。"
+            "value": "请保持 LocalDevVPN 连接，从屏幕右上角向下轻扫，轻点飞机图标打开飞行模式，然后返回此处。"
           }
         }
       }
@@ -4836,7 +4836,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将两个设备保持在同一个 Wi-Fi 网络上。应用从配对设备中读取。所选应用必须允许访问其文档文件夹。"
+            "value": "请确保两台设备连接到同一 Wi-Fi 网络。应用列表来自已配对的设备，所选应用必须允许访问其 Documents 文件夹。"
           }
         }
       }
@@ -5975,7 +5975,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "未在此配对设备上找到受支持的应用。"
+            "value": "在已配对设备上未找到支持的应用。"
           }
         }
       }
@@ -6053,7 +6053,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "现在被 StikDebug 使用"
+            "value": "StikDebug 正在使用此配对文件"
           }
         }
       }
@@ -6149,7 +6149,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在被配对的设备上打开设置。"
+            "value": "在要配对的设备上打开“设置”。"
           }
         }
       }
@@ -6553,7 +6553,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对文件无效"
+            "value": "设备拒绝了配对文件"
           }
         }
       }
@@ -6781,7 +6781,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "放置在另一个应用中"
+            "value": "放入其他应用"
           }
         }
       }
@@ -6798,7 +6798,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 %@ 中放置配对文件…"
+            "value": "正在将配对文件放入“%@”…"
           }
         }
       }
@@ -7394,7 +7394,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "覆盖 %@ 中的配对文件？"
+            "value": "要替换“%@”中的配对文件吗？"
           }
         }
       }
@@ -7876,7 +7876,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "脚本 (可选)"
+            "value": "脚本（可选）"
           }
         }
       }
@@ -7904,7 +7904,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "脚本执行已在设备上禁用。"
+            "value": "此设备已停用脚本执行功能。"
           }
         }
       }
@@ -8150,7 +8150,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已选择脚本"
+            "value": "所选脚本"
           }
         }
       }
@@ -8435,7 +8435,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "六位数字代码"
+            "value": "六位配对码"
           }
         }
       }
@@ -9239,7 +9239,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "配对文件已保存在 StikDebug 中。您也可以将其放置在受支持的应用中或导出它。"
+            "value": "配对文件已保存到 StikDebug。你也可以将其放入支持的应用，或将其导出。"
           }
         }
       }
@@ -9859,7 +9859,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "写入 Documents/%@，替换任何现有的配对文件。"
+            "value": "文件将写入 Documents/%@，并替换已有的配对文件。"
           }
         }
       }
@@ -9898,7 +9898,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "您可以将此配对文件放置在已配对设备上的受支持应用中或导出它。"
+            "value": "你可以将此配对文件放入已配对设备上支持的应用，或将其导出。"
           }
         }
       }
